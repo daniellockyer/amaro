@@ -19,22 +19,50 @@ const rawWasmFile = await fs.readFile(rawWasmPath);
 const origJsFile = await fs.readFile(wasmJsPath, "utf8");
 
 const base64 = rawWasmFile.toString("base64");
-const patchedJsFile = origJsFile
-	.replace(`const path = require('path').join(__dirname, 'wasm_bg.wasm');`, "")
-	.replace(", fatal: true", "")
-	.replace(
-		`const bytes = require('fs').readFileSync(path);`,
-		`
+let patchedJsFile = origJsFile;
+
+function replaceOrFail(search, replacement, label) {
+	const next = patchedJsFile.replace(search, replacement);
+	if (next === patchedJsFile) {
+		console.error(
+			`patch-wasm: wasm.js did not match expected ${label} pattern`,
+		);
+		process.exit(1);
+	}
+	patchedJsFile = next;
+}
+
+replaceOrFail(
+	`const path = require('path').join(__dirname, 'wasm_bg.wasm');`,
+	"",
+	"wasm path",
+);
+replaceOrFail(", fatal: true", "", "TextDecoder fatal option");
+replaceOrFail(
+	"cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);",
+	"cachedUint8ArrayMemory0 = Buffer.from(wasm.memory.buffer);",
+	"cachedUint8ArrayMemory0",
+);
+replaceOrFail(
+	/let cachedTextEncoder = new TextEncoder\('utf-8'\);[\s\S]*?function passStringToWasm0\(arg, malloc, realloc\) \{[\s\S]*?WASM_VECTOR_LEN = offset;\n {4}return ptr;\n\}/,
+	`function passStringToWasm0(arg, malloc) {
+    const len = Buffer.byteLength(arg);
+    const ptr = malloc(len, 1) >>> 0;
+    if (len > 0) {
+        getUint8ArrayMemory0().write(arg, ptr, len);
+    }
+    WASM_VECTOR_LEN = len;
+    return ptr;
+}`,
+	"passStringToWasm0",
+);
+replaceOrFail(
+	`const bytes = require('fs').readFileSync(path);`,
+	`
 const { Buffer } = require('node:buffer');
 const bytes = Buffer.from('${base64}', 'base64');`,
-	);
-
-if (patchedJsFile === origJsFile) {
-	console.error(
-		"patch-wasm: wasm.js did not match the expected wasm-pack output",
-	);
-	process.exit(1);
-}
+	"wasm bytes",
+);
 
 await fs.writeFile(wasmJsPath, patchedJsFile);
 await fs.unlink(rawWasmPath);
